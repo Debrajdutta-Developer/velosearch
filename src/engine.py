@@ -12,7 +12,7 @@ Features:
 """
 
 import math
-import pickle
+import json
 import re
 import struct
 import zlib
@@ -474,66 +474,101 @@ class VeloSearchEngine:
         return results
         
     def save(self, filepath: str):
-        """
-        Serializes the engine state to a binary file with CRC32 integrity verification.
-        """
+        """Write a JSON-based index envelope; never deserialize executable objects."""
         state = {
+            "format_version": 2,
             "dimension": self.dimension,
             "num_hashes": self.num_hashes,
             "seed": self.seed,
             "k1": self.k1,
             "b": self.b,
             "rrf_k": self.rrf_k,
-            "documents": self.documents,
-            "inverted_index": self.inverted_index,
-            "doc_lengths": self.doc_lengths,
-            "lsh_index_buckets": self.lsh_index.buckets,
-            "lsh_index_doc_vectors": self.lsh_index.doc_vectors,
-            "lsh_index_projections": self.lsh_index.projections
+            "documents": [
+                {"id": doc_id, **document}
+                for doc_id, document in self.documents.items()
+            ],
+            "inverted_index": {
+                term: {str(doc_id): positions for doc_id, positions in postings.items()}
+                for term, postings in self.inverted_index.items()
+            },
+            "doc_lengths": {str(doc_id): length for doc_id, length in self.doc_lengths.items()},
+            "lsh_index_buckets": {
+                str(bucket): [[doc_id, vector] for doc_id, vector in items]
+                for bucket, items in self.lsh_index.buckets.items()
+            },
+            "lsh_index_doc_vectors": {
+                str(doc_id): vector for doc_id, vector in self.lsh_index.doc_vectors.items()
+            },
+            "lsh_index_projections": self.lsh_index.projections,
         }
-        payload = pickle.dumps(state)
+        try:
+            payload = json.dumps(
+                state, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+            ).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Index contains data that cannot be safely serialized as JSON: {exc}") from exc
+        if len(payload) > 0xFFFFFFFF:
+            raise ValueError("Index is too large for the current file format")
         crc = zlib.crc32(payload) & 0xffffffff
-        length = len(payload)
-        
         with open(filepath, "wb") as f:
             f.write(b"VELO")
-            f.write(struct.pack(">II", crc, length))
+            f.write(struct.pack(">II", crc, len(payload)))
             f.write(payload)
-            
+
     @classmethod
     def load(cls, filepath: str) -> "VeloSearchEngine":
-        """
-        Loads the engine state from a binary file, verifying CRC32 integrity.
-        """
+        """Load and validate a JSON index envelope without executing serialized code."""
         with open(filepath, "rb") as f:
-            magic = f.read(4)
-            if magic != b"VELO":
+            if f.read(4) != b"VELO":
                 raise ValueError("Invalid file format: missing VELO magic bytes")
             header = f.read(8)
-            if len(header) < 8:
+            if len(header) != 8:
                 raise ValueError("Invalid file format: truncated header")
             crc, length = struct.unpack(">II", header)
             payload = f.read(length)
-            if len(payload) < length:
+            if len(payload) != length:
                 raise ValueError("Invalid file format: truncated payload")
-                
-            actual_crc = zlib.crc32(payload) & 0xffffffff
-            if actual_crc != crc:
-                raise ValueError("Integrity check failed: CRC32 mismatch")
-                
-            state = pickle.loads(payload)
+            if f.read(1):
+                raise ValueError("Invalid file format: unexpected trailing data")
+
+        if (zlib.crc32(payload) & 0xffffffff) != crc:
+            raise ValueError("Integrity check failed: CRC32 mismatch")
+        try:
+            state = json.loads(payload.decode("utf-8"))
+            if not isinstance(state, dict) or state.get("format_version") != 2:
+                raise ValueError("Unsupported or invalid index format version")
             engine = cls(
                 dimension=state["dimension"],
                 num_hashes=state["num_hashes"],
                 seed=state["seed"],
                 k1=state["k1"],
                 b=state["b"],
-                rrf_k=state["rrf_k"]
+                rrf_k=state["rrf_k"],
             )
-            engine.documents = state["documents"]
-            engine.inverted_index = state["inverted_index"]
-            engine.doc_lengths = state["doc_lengths"]
-            engine.lsh_index.buckets = state["lsh_index_buckets"]
-            engine.lsh_index.doc_vectors = state["lsh_index_doc_vectors"]
+            engine.documents = {
+                int(item["id"]): {
+                    "text": item["text"],
+                    "vector": item["vector"],
+                    "metadata": item["metadata"],
+                }
+                for item in state["documents"]
+            }
+            engine.inverted_index = {
+                term: {int(doc_id): positions for doc_id, positions in postings.items()}
+                for term, postings in state["inverted_index"].items()
+            }
+            engine.doc_lengths = {
+                int(doc_id): value for doc_id, value in state["doc_lengths"].items()
+            }
+            engine.lsh_index.buckets = {
+                int(bucket): [(int(doc_id), vector) for doc_id, vector in items]
+                for bucket, items in state["lsh_index_buckets"].items()
+            }
+            engine.lsh_index.doc_vectors = {
+                int(doc_id): vector
+                for doc_id, vector in state["lsh_index_doc_vectors"].items()
+            }
             engine.lsh_index.projections = state["lsh_index_projections"]
             return engine
+        except (KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid index payload: {exc}") from exc
