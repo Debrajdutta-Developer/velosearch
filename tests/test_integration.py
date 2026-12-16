@@ -3,6 +3,9 @@ import unittest
 import os
 import tempfile
 import json
+import pickle
+import struct
+import zlib
 from src.engine import VeloSearchEngine
 
 class TestVeloSearchIntegration(unittest.TestCase):
