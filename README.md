@@ -12,7 +12,7 @@ VeloSearch is designed with a modular, local-first architecture that prioritizes
 2. **Dense Vector Indexer (LSH)**: Uses Locality Sensitive Hashing (LSH) with deterministic random projections to map high-dimensional vectors into discrete bucket hashes. This enables fast approximate nearest neighbor (ANN) search with exact cosine similarity fallback.
 3. **Boolean Query Parser**: Implements a Shunting-Yard parser to convert infix boolean expressions (supporting nested `AND`, `OR`, and `NOT` operators) into postfix notation, evaluating them against the inverted index to filter candidate documents.
 4. **Rank Fusion Engine (RRF)**: Merges the ranked results from the lexical and dense vector search engines using Reciprocal Rank Fusion (RRF), ensuring balanced and highly relevant hybrid search results.
-5. **Storage & Serialization**: Provides a custom binary serialization format with CRC32 integrity verification, ensuring that the index state can be safely persisted to and loaded from disk.
+5. **Storage & Serialization**: Provides a versioned JSON serialization inside a binary envelope with CRC32 corruption detection.
 
 ```
 +-------------------------------------------------------------------------+
@@ -66,7 +66,7 @@ Where $r_m(d)$ is the 1-based rank of document $d$ in search system $m$, and $k$
 ## Invariants
 
 - **Vector Dimension Consistency**: Every document added to the index must have a dense vector matching the configured dimension of the engine. Any mismatch raises a `ValueError` immediately.
-- **CRC32 Integrity Verification**: The binary serialization format includes a 4-byte CRC32 checksum of the pickled payload. When loading an index, the checksum is recalculated and verified; any mismatch or corruption raises an exception.
+- **Format and corruption checks**: Version 2 stores index data as JSON inside a binary envelope with CRC32 corruption detection. CRC32 is not cryptographic authentication; do not treat it as protection against deliberate tampering.
 - **Index Consistency under Deletion**: Deleting a document completely removes its terms from the inverted index, its vector from the LSH buckets, and its metadata from the document store, ensuring no stale references remain.
 
 ---
@@ -105,14 +105,14 @@ To run the unit and integration tests, execute the following commands:
 python3 -m unittest discover -s tests
 ```
 
-Both test suites verify index consistency, boolean query parsing, BM25 scoring, LSH indexing, RRF rank merging, and binary serialization integrity.
+Both test suites verify index consistency, boolean query parsing, BM25 scoring, LSH indexing, RRF rank merging, and JSON serialization round trips, legacy-format rejection, and corruption detection.
 
 ---
 
 ## Security and Privacy
 
 - **Local-First**: VeloSearch runs entirely on your local machine. No data is sent to external APIs or cloud services.
-- **No Arbitrary Code Execution**: Serialization uses standard library `pickle` wrapped in a custom binary envelope with CRC32 verification to prevent loading corrupted or tampered index files.
+- **Non-executable serialization**: Index files use JSON; loading does not invoke Python pickle deserialization. Legacy pickle-based index files are intentionally rejected. CRC32 detects accidental corruption but does not authenticate files.
 - **Deterministic Behavior**: All random projections are seeded, ensuring identical index structures across runs.
 
 ---
